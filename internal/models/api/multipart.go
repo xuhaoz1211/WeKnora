@@ -8,6 +8,8 @@ import (
 	"net/textproto"
 	"path/filepath"
 	"strings"
+
+	"github.com/Tencent/WeKnora/internal/usage"
 )
 
 // FormField is one text part of a multipart form. Order is kept.
@@ -71,6 +73,7 @@ func (e Endpoint) PostMultipartWithRetry(
 		if err != nil {
 			return err
 		}
+		req = req.WithContext(usage.WithHTTPFacts(req.Context(), map[string]any{"audio_files": 1}))
 		return e.roundTrip(req, out)
 	})
 }

@@ -44,6 +44,8 @@ func TestPostgresMigrationsServeAgentHistory(t *testing.T) {
 	require.Equal(t, latestVersionedMigration(t, root), version)
 	require.False(t, dirty)
 	requirePostgresIndexValid(t, db)
+	assertPostgresUsageTerminalImmutability(t, db)
+	assertPostgresUsageIdentityWidths(t, db)
 
 	// Down and up again: DROP/CREATE INDEX CONCURRENTLY through golang-migrate.
 	m, err := migrate.New("file://migrations/versioned", dsn)
@@ -56,6 +58,8 @@ func TestPostgresMigrationsServeAgentHistory(t *testing.T) {
 	require.Zero(t, indexes, "the down migration drops the index")
 	require.NoError(t, RunMigrationsWithOptions(dsn, MigrationOptions{}))
 	requirePostgresIndexValid(t, db)
+	assertPostgresUsageTerminalImmutability(t, db)
+	assertPostgresUsageIdentityWidths(t, db)
 
 	ctx := context.Background()
 	conn, err := db.Conn(ctx)
@@ -87,6 +91,49 @@ func TestPostgresMigrationsServeAgentHistory(t *testing.T) {
 	}
 }
 
+func assertPostgresUsageTerminalImmutability(t *testing.T, db *sql.DB) {
+	t.Helper()
+	_, err := db.Exec(`INSERT INTO model_usage_events
+		(event_id, tenant_id, service, status, started_at)
+		VALUES ('immutable-event', 7, 'chat', 'started', NOW())`)
+	require.NoError(t, err)
+	_, err = db.Exec(`UPDATE model_usage_events SET
+		status = 'completed', usage_reported = TRUE, usage = '{"total_tokens":8}',
+		finished_at = NOW(), updated_at = NOW()
+		WHERE event_id = 'immutable-event' AND status = 'started'`)
+	require.NoError(t, err, "the single started-to-terminal transition must remain possible")
+
+	_, err = db.Exec(`UPDATE model_usage_events SET usage = '{"total_tokens":999}'
+		WHERE event_id = 'immutable-event'`)
+	require.ErrorContains(t, err, "terminal model usage events are immutable")
+	_, err = db.Exec(`DELETE FROM model_usage_events WHERE event_id = 'immutable-event'`)
+	require.ErrorContains(t, err, "terminal model usage events are immutable")
+
+	var totalTokens int
+	require.NoError(t, db.QueryRow(`SELECT (usage->>'total_tokens')::int
+		FROM model_usage_events WHERE event_id = 'immutable-event'`).Scan(&totalTokens))
+	require.Equal(t, 8, totalTokens)
+}
+
+func assertPostgresUsageIdentityWidths(t *testing.T, db *sql.DB) {
+	t.Helper()
+	_, err := db.Exec(`INSERT INTO model_usage_events (
+		event_id, tenant_id, request_id, session_id, ticket_id,
+		organization_id, account_id, operation_id, operation_type,
+		run_id, agent_id, knowledge_base_id, document_id,
+		model_id, service, status, started_at
+	) VALUES (
+		'usage-identity-widths', 7, repeat('x',255), repeat('x',255), repeat('x',255),
+		repeat('x',255), repeat('x',255), repeat('x',255), repeat('x',96),
+		repeat('x',255), repeat('x',255), repeat('x',255), repeat('x',255),
+		repeat('x',160), 'chat', 'started', NOW()
+	)`)
+	require.NoError(t, err, "full API attribution identities must fit before provider calls are allowed")
+	_, err = db.Exec(`INSERT INTO model_usage_events (
+		event_id, tenant_id, operation_type, service, status, started_at
+	) VALUES ('usage-operation-too-wide', 7, repeat('x',97), 'chat', 'started', NOW())`)
+	require.Error(t, err, "000139 must retain the shared 96-character operation_type contract")
+}
 func requirePostgresIndexValid(t *testing.T, db *sql.DB) {
 	t.Helper()
 	var valid bool

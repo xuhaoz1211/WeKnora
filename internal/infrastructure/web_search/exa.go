@@ -15,6 +15,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/Tencent/WeKnora/internal/usage"
 )
 
 const (
@@ -91,25 +92,34 @@ func (p *ExaProvider) Search(
 	req.Header.Set("x-api-key", p.apiKey)
 
 	logger.Infof(ctx, "[WebSearch][Exa] query=%q maxResults=%d url=%s", query, maxResults, p.baseURL)
+	call, err := startMeteredSearch(ctx, p.Name(), request)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := p.client.Do(req)
 	if err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "transport_error")
 		return nil, fmt.Errorf("failed to execute Exa request: %w", err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxExaResponseBytes))
 	if err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "read_response")
 		return nil, fmt.Errorf("failed to read Exa response: %w", err)
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		logger.Warnf(ctx, "[WebSearch][Exa] API returned status %d: %s", resp.StatusCode, string(body))
+		_ = call.Finish(usage.StatusFailed, nil, nil, fmt.Sprintf("http_%d", resp.StatusCode))
 		return nil, fmt.Errorf("exa API returned status %d: %s", resp.StatusCode, string(body))
 	}
 
 	var data exaSearchResponse
 	if err := json.Unmarshal(body, &data); err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "decode_response")
 		return nil, fmt.Errorf("failed to unmarshal Exa response: %w", err)
 	}
 	if data.Error != "" {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "api_error")
 		return nil, fmt.Errorf("exa API error: %s", data.Error)
 	}
 
@@ -132,6 +142,7 @@ func (p *ExaProvider) Search(
 		results = append(results, result)
 	}
 	logger.Infof(ctx, "[WebSearch][Exa] returned %d results", len(results))
+	_ = call.Finish(usage.StatusCompleted, nil, types.JSONMap{"results": len(results)}, "")
 	return results, nil
 }
 

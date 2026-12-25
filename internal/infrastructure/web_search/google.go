@@ -11,6 +11,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/Tencent/WeKnora/internal/usage"
 )
 
 // GoogleProvider implements web search using Google Custom Search Engine API
@@ -73,8 +74,13 @@ func (p *GoogleProvider) Search(
 	}
 	cseCall = cseCall.Hl("ch-zh")
 
+	call, err := startMeteredSearch(ctx, p.Name(), request)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := cseCall.Do()
 	if err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "api_error")
 		logger.Warnf(ctx, "[WebSearch][Google] failed: %v", err)
 		return nil, err
 	}
@@ -89,5 +95,6 @@ func (p *GoogleProvider) Search(
 		results = append(results, result)
 	}
 	logger.Infof(ctx, "[WebSearch][Google] returned %d results", len(results))
+	_ = call.Finish(usage.StatusCompleted, nil, types.JSONMap{"results": len(results)}, "")
 	return results, nil
 }

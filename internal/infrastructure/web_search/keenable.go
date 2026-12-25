@@ -11,6 +11,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/Tencent/WeKnora/internal/usage"
 )
 
 const (
@@ -93,25 +94,33 @@ func (p *KeenableProvider) Search(
 		req.Header.Set("X-API-Key", p.apiKey)
 	}
 
+	call, err := startMeteredSearch(ctx, p.Name(), request)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := p.client.Do(req)
 	if err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "transport_error")
 		return nil, fmt.Errorf("failed to execute request: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		preview := readErrorPreview(resp.Body)
+		_ = call.Finish(usage.StatusFailed, nil, nil, fmt.Sprintf("http_%d", resp.StatusCode))
 		logger.Warnf(ctx, "[WebSearch][Keenable] API returned status %d: %s", resp.StatusCode, preview)
 		return nil, fmt.Errorf("keenable API returned status %d: %s", resp.StatusCode, preview)
 	}
 
 	respBody, err := readCapped(resp.Body, 0)
 	if err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "read_response")
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
 
 	var respData keenableSearchResponse
 	if err := json.Unmarshal(respBody, &respData); err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "decode_response")
 		return nil, fmt.Errorf("failed to unmarshal response: %w", err)
 	}
 
@@ -143,6 +152,7 @@ func (p *KeenableProvider) Search(
 		results = append(results, result)
 	}
 	logger.Infof(ctx, "[WebSearch][Keenable] returned %d results", len(results))
+	_ = call.Finish(usage.StatusCompleted, nil, types.JSONMap{"results": len(results)}, "")
 	return results, nil
 }
 

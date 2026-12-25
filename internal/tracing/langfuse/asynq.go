@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/usage"
 	"github.com/hibiken/asynq"
 	"go.opentelemetry.io/otel/propagation"
 	oteltrace "go.opentelemetry.io/otel/trace"
@@ -28,6 +29,11 @@ import (
 func InjectTracing(ctx context.Context, carrier types.LangfuseTracingCarrier) {
 	if carrier == nil {
 		return
+	}
+	// Every async payload embedding TracingContext also carries billing
+	// identity. Run after SetLangfuseTracing and even when Langfuse is disabled.
+	if usageCarrier, ok := carrier.(types.UsageAttributionCarrier); ok {
+		defer usage.InjectTaskAttribution(ctx, usageCarrier)
 	}
 	mgr := GetManager()
 	if !mgr.Enabled() {

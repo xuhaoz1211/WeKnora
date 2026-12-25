@@ -12,6 +12,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/usage"
 )
 
 type pdfPart struct {
@@ -83,17 +84,32 @@ func splitCloudPDF(ctx context.Context, content []byte) ([]pdfPart, error) {
 }
 
 func (c *MinerUCloudReader) readCloudPart(ctx context.Context, req *types.ReadRequest) (*types.ReadResult, error) {
+	// One event per billable cloud batch. A split PDF becomes several parts
+	// and therefore several events. Registration failure refuses the paid
+	// upload.
+	call, err := usage.Start(ctx, usage.Request{
+		ModelName: MinerUCloudEngineName,
+		Service:   "docreader",
+		Metrics:   types.JSONMap{"documents": 1},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("register docreader usage: %w", err)
+	}
 	batch, url, err := c.applyUploadURLs(ctx, req.FileName, filepath.Ext(req.FileName))
 	if err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "apply_upload_urls_failed")
 		return nil, fmt.Errorf("MinerU Cloud apply upload URLs: %w", err)
 	}
 	if err = c.uploadFile(ctx, url, req.FileContent); err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "upload_failed")
 		return nil, fmt.Errorf("MinerU Cloud file upload: %w", err)
 	}
 	md, refs, contentList, err := c.pollBatchResult(ctx, batch)
 	if err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "task_failed")
 		return nil, fmt.Errorf("MinerU Cloud poll: %w", err)
 	}
+	_ = call.Finish(usage.StatusCompleted, nil, nil, "")
 	return &types.ReadResult{
 		MarkdownContent: md, ImageRefs: refs,
 		SourceBlocks: minerUSourceBlocks(md, contentList, req.FileType),

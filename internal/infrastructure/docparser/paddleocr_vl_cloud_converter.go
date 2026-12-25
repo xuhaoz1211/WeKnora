@@ -15,6 +15,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/sourceloc"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/usage"
 	"github.com/Tencent/WeKnora/internal/utils"
 )
 
@@ -73,20 +74,40 @@ func (c *PaddleOCRVLCloudReader) Read(ctx context.Context, req *types.ReadReques
 	logger.Infof(context.Background(), "[PaddleOCR-VL Cloud] Parsing file=%s size=%d model=%s",
 		req.FileName, len(content), c.model)
 
+	// One event per billable OCR job: submit plus polling settle as a single
+	// fact because the vendor bills the job, not each poll. Registration
+	// failure refuses the paid submit.
+	call, err := usage.Start(ctx, usage.Request{
+		ModelName: c.model,
+		Service:   "ocr",
+		Metrics:   types.JSONMap{"documents": 1},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("register OCR usage: %w", err)
+	}
+
 	jobID, err := c.submitJob(ctx, req, content)
 	if err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "submit_failed")
 		return nil, fmt.Errorf("PaddleOCR-VL Cloud submit: %w", err)
 	}
 
-	jsonlURL, err := c.pollJob(ctx, jobID)
+	jsonlURL, totalPages, err := c.pollJob(ctx, jobID)
 	if err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "task_failed")
 		return nil, fmt.Errorf("PaddleOCR-VL Cloud poll: %w", err)
 	}
 
 	mdContent, imagesURL, layoutUnits, err := c.fetchResults(jsonlURL)
 	if err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "fetch_results_failed")
 		return nil, fmt.Errorf("PaddleOCR-VL Cloud fetch results: %w", err)
 	}
+	finalMetrics := types.JSONMap{}
+	if totalPages > 0 {
+		finalMetrics["pages"] = totalPages
+	}
+	_ = call.Finish(usage.StatusCompleted, nil, finalMetrics, "")
 
 	mdContent = NormalizeHTMLTables(mdContent)
 
@@ -201,10 +222,11 @@ type paddleOCRVLCloudPollResponse struct {
 	} `json:"data"`
 }
 
-func (c *PaddleOCRVLCloudReader) pollJob(ctx context.Context, jobID string) (string, error) {
+func (c *PaddleOCRVLCloudReader) pollJob(ctx context.Context, jobID string) (string, int, error) {
 	deadline := time.Now().Add(c.timeout)
 	pollCount := 0
 	url := c.baseURL + "/" + jobID
+	lastTotalPages := 0
 
 	for time.Now().Before(deadline) {
 		// Bail out promptly when the caller cancels (task cancelled / timed
@@ -212,13 +234,13 @@ func (c *PaddleOCRVLCloudReader) pollJob(ctx context.Context, jobID string) (str
 		// sleepCtx returns at once on a cancelled ctx, so without this guard
 		// the loop busy-hammers the cloud API and floods logs until deadline.
 		if err := ctx.Err(); err != nil {
-			return "", err
+			return "", 0, err
 		}
 		pollCount++
 
 		httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
-			return "", fmt.Errorf("create poll request: %w", err)
+			return "", 0, fmt.Errorf("create poll request: %w", err)
 		}
 		httpReq.Header.Set("Authorization", "bearer "+c.token)
 
@@ -251,6 +273,9 @@ func (c *PaddleOCRVLCloudReader) pollJob(ctx context.Context, jobID string) (str
 			sleepCtx(ctx, c.pollInterval)
 			continue
 		}
+		if pollResp.Data.ExtractProgress.TotalPages > 0 {
+			lastTotalPages = pollResp.Data.ExtractProgress.TotalPages
+		}
 
 		state := strings.ToLower(pollResp.Data.State)
 		if pollCount == 1 || pollCount%6 == 0 || state == "done" || state == "failed" {
@@ -261,17 +286,17 @@ func (c *PaddleOCRVLCloudReader) pollJob(ctx context.Context, jobID string) (str
 		switch state {
 		case "done":
 			if pollResp.Data.ResultURL.JSONURL == "" {
-				return "", fmt.Errorf("state=done but no jsonUrl")
+				return "", 0, fmt.Errorf("state=done but no jsonUrl")
 			}
-			return pollResp.Data.ResultURL.JSONURL, nil
+			return pollResp.Data.ResultURL.JSONURL, lastTotalPages, nil
 		case "failed":
-			return "", fmt.Errorf("task failed: %s", pollResp.Data.ErrorMsg)
+			return "", 0, fmt.Errorf("task failed: %s", pollResp.Data.ErrorMsg)
 		}
 
 		sleepCtx(ctx, c.pollInterval)
 	}
 
-	return "", fmt.Errorf("PaddleOCR-VL Cloud task timed out after %s (%d polls)", c.timeout, pollCount)
+	return "", 0, fmt.Errorf("PaddleOCR-VL Cloud task timed out after %s (%d polls)", c.timeout, pollCount)
 }
 
 // --- result parsing ---

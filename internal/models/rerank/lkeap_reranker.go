@@ -31,6 +31,7 @@ func newLKEAPClient(config *RerankerConfig, resolved *modelruntime.Resolved) (ap
 			Model:     resolved.RemoteModel,
 			Endpoint:  lkeapEndpoint,
 			Scheme:    lkeapScheme,
+			ModelID:   config.ModelID,
 		},
 	)
 }

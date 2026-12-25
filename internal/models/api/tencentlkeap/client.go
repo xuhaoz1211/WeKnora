@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/models/api"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/usage"
 	"github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/common"
 	"github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/common/profile"
 	lkeap "github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/lkeap/v20240522"
@@ -23,7 +25,11 @@ const (
 )
 
 // Config contains resolved connection parameters for the SDK client.
-type Config struct{ SecretID, SecretKey, Region, Model, Endpoint, Scheme string }
+type Config struct {
+	SecretID, SecretKey, Region, Model, Endpoint, Scheme string
+	// ModelID is WeKnora's model row ID, attached to usage events as identity.
+	ModelID string
+}
 
 // lkeapClient calls Tencent Cloud's RunRerank action through the official
 // SDK, which owns the TC3 signing this API requires. It implements
@@ -32,6 +38,7 @@ type Config struct{ SecretID, SecretKey, Region, Model, Endpoint, Scheme string 
 // and enforced by protocolReranker, like every other vendor's.
 type lkeapClient struct {
 	modelName string
+	modelID   string
 	client    *lkeap.Client
 }
 
@@ -66,7 +73,8 @@ func New(config Config) (api.Reranker, error) {
 	if modelName == "" {
 		modelName = LKEAPDefaultRerankModel
 	}
-	return &lkeapClient{modelName: modelName, client: client}, nil
+	client.WithHttpTransport(usage.NewSDKTransport(nil, modelName, "rerank"))
+	return &lkeapClient{modelName: modelName, modelID: config.ModelID, client: client}, nil
 }
 
 // Rerank scores one batch. RunRerank answers a bare score list in input
@@ -74,6 +82,10 @@ func New(config Config) (api.Reranker, error) {
 func (r *lkeapClient) Rerank(
 	ctx context.Context, query string, documents []string,
 ) ([]api.RerankResult, error) {
+	// Meter at RoundTrip: Tencent SDK network/rate-limit retries are separate
+	// physical requests and must each produce their own immutable event.
+	ctx = usage.WithModel(ctx, r.modelID, "rerank")
+	ctx = usage.WithHTTPFacts(ctx, types.JSONMap{"documents": len(documents), "queries": 1})
 	req := lkeap.NewRunRerankRequest()
 	req.Query = common.StringPtr(query)
 	req.Docs = common.StringPtrs(documents)

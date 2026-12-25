@@ -1,5 +1,7 @@
 package types
 
+import "encoding/json"
+
 // TracingContext is an embeddable struct that carries observability context
 // (currently Langfuse trace/span ids plus user/session hints) across process
 // boundaries — specifically, from an HTTP request into an asynq task payload
@@ -40,6 +42,9 @@ type TracingContext struct {
 	LangfuseUserID string `json:"lf_user_id,omitempty"`
 	// LangfuseSessionID preserves the sessionId for the same reason.
 	LangfuseSessionID string `json:"lf_session_id,omitempty"`
+	// UsageAttribution is the verified HomeClaw operation identity restored by
+	// workers for billing. It is independent of Langfuse enablement.
+	UsageAttribution json.RawMessage `json:"usage_attribution,omitempty"`
 }
 
 // SetLangfuseTracing overwrites the embedded TracingContext. Method is
@@ -62,4 +67,15 @@ func (tc TracingContext) GetLangfuseTracing() TracingContext {
 type LangfuseTracingCarrier interface {
 	SetLangfuseTracing(TracingContext)
 	GetLangfuseTracing() TracingContext
+}
+
+// UsageAttributionCarrier is implemented by every payload embedding
+// TracingContext. The setter changes only billing identity, leaving Langfuse
+// fields untouched even when observability is disabled.
+type UsageAttributionCarrier interface {
+	SetUsageAttribution(json.RawMessage)
+}
+
+func (tc *TracingContext) SetUsageAttribution(raw json.RawMessage) {
+	tc.UsageAttribution = raw
 }

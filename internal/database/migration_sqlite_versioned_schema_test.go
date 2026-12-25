@@ -48,6 +48,7 @@ var versionedSQLiteTables = []string{
 	"session_sandbox_assignments",
 	"sandbox_user_machines",
 	"credential_vault_items",
+	"model_usage_events",
 }
 
 // versionedSQLiteColumns maps each existing table to the columns that the
@@ -89,7 +90,7 @@ var versionedSQLiteColumns = map[string][]string{
 	}, // 000028
 }
 
-const expectedSQLiteMigrationVersion = 53
+const expectedSQLiteMigrationVersion = 54
 
 func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	repoRoot := sqliteRepoRoot(t)
@@ -131,10 +132,48 @@ func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	require.Zero(t, catalogVersion)
 	require.JSONEq(t, `{"providers":{}}`, catalogOverlay)
 
+	for column, width := range map[string]int{
+		"request_id": 255, "session_id": 255, "ticket_id": 255,
+		"organization_id": 255, "account_id": 255, "operation_id": 255,
+		"operation_type": 96, "run_id": 255, "agent_id": 255,
+		"knowledge_base_id": 255, "document_id": 255, "model_id": 160,
+	} {
+		var declaredType string
+		require.NoError(t, db.QueryRow(
+			"SELECT type FROM pragma_table_info('model_usage_events') WHERE name = ?", column,
+		).Scan(&declaredType))
+		require.Equal(t, fmt.Sprintf("VARCHAR(%d)", width), strings.ToUpper(declaredType), column)
+	}
+
 	assertSQLiteShareLinkInvitationsWork(t, db)
 	assertSQLiteMCPOAuthPrincipalUpsertWorks(t, db)
+	assertSQLiteUsageTerminalImmutability(t, db)
 	require.False(t, sqliteColumnExists(t, db, "knowledges", "tag_id"),
 		"SQLite migrations must drop legacy knowledges.tag_id after multi-tag migration")
+}
+
+func assertSQLiteUsageTerminalImmutability(t *testing.T, db *sql.DB) {
+	t.Helper()
+	_, err := db.Exec(`INSERT INTO model_usage_events
+		(event_id, tenant_id, service, status, started_at)
+		VALUES ('immutable-event', 7, 'chat', 'started', CURRENT_TIMESTAMP)`)
+	require.NoError(t, err)
+	_, err = db.Exec(`UPDATE model_usage_events SET
+		status = 'completed', usage_reported = TRUE, usage = '{"total_tokens":8}',
+		finished_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+		WHERE event_id = 'immutable-event' AND status = 'started'`)
+	require.NoError(t, err, "the single started-to-terminal transition must remain possible")
+
+	_, err = db.Exec(`UPDATE model_usage_events SET usage = '{"total_tokens":999}'
+		WHERE event_id = 'immutable-event'`)
+	require.ErrorContains(t, err, "terminal model usage events are immutable")
+	_, err = db.Exec(`DELETE FROM model_usage_events WHERE event_id = 'immutable-event'`)
+	require.ErrorContains(t, err, "terminal model usage events are immutable")
+
+	var totalTokens int
+	require.NoError(t, db.QueryRow(`SELECT CAST(json_extract(usage, '$.total_tokens') AS INTEGER)
+		FROM model_usage_events WHERE event_id = 'immutable-event'`).Scan(&totalTokens))
+	require.Equal(t, 8, totalTokens)
 }
 
 func TestSQLiteMigrationsUpgradeV4PreservesData(t *testing.T) {

@@ -14,6 +14,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/middleware/asynqdl"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/Tencent/WeKnora/internal/usage"
 	"github.com/google/uuid"
 	"github.com/hibiken/asynq"
 	"go.uber.org/dig"
@@ -41,7 +42,7 @@ func NewSyncTaskExecutor() *SyncTaskExecutor {
 func (e *SyncTaskExecutor) RegisterHandler(pattern string, handler func(context.Context, *asynq.Task) error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.handlers[pattern] = handler
+	e.handlers[pattern] = usage.AsynqMiddleware()(asynq.HandlerFunc(handler)).ProcessTask
 }
 
 // SetFinalFailureHook installs the callback run after a task's last failed

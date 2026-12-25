@@ -13,6 +13,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/models/api"
 	"github.com/Tencent/WeKnora/internal/models/utils/ollama"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/usage"
 	secutils "github.com/Tencent/WeKnora/internal/utils"
 	ollamaapi "github.com/ollama/ollama/api"
 )
@@ -175,6 +176,7 @@ func (c *OllamaChat) Chat(ctx context.Context, messages []Message, opts *ChatOpt
 	var finishReason string
 
 	// 使用 Ollama 客户端发送请求
+	ctx = usage.WithModel(ctx, c.modelID, "chat")
 	err := c.ollamaService.Chat(ctx, chatReq, func(resp ollamaapi.ChatResponse) error {
 		responseContent = resp.Message.Content
 		// 当 Content 为空但 Thinking 有内容时（如推理模型未正确配置 thinking 参数），使用 Thinking 作为兜底
@@ -239,6 +241,7 @@ func (c *OllamaChat) ChatStream(
 	streamChan := make(chan types.StreamResponse)
 
 	// 启动goroutine处理流式响应
+	ctx = usage.WithModel(ctx, c.modelID, "chat")
 	go func() {
 		defer close(streamChan)
 

@@ -14,6 +14,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/Tencent/WeKnora/internal/usage"
 )
 
 const (
@@ -111,24 +112,33 @@ func (p *BochaProvider) Search(ctx context.Context, request types.WebSearchReque
 	req.Header.Set("Content-Type", "application/json")
 
 	logger.Infof(ctx, "[WebSearch][Bocha] query=%q maxResults=%d freshness=%s", query, maxResults, p.freshness)
+	call, err := startMeteredSearch(ctx, p.Name(), request)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := p.client.Do(req)
 	if err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "transport_error")
 		return nil, fmt.Errorf("failed to execute Bocha request: %w", err)
 	}
 	defer resp.Body.Close()
 	respBody, err := readBochaResponseBody(resp.Body)
 	if err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "read_response")
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
+		_ = call.Finish(usage.StatusFailed, nil, nil, fmt.Sprintf("http_%d", resp.StatusCode))
 		return nil, bochaHTTPError(resp.StatusCode, respBody)
 	}
 
 	var response bochaSearchResponse
 	if err := json.Unmarshal(respBody, &response); err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "decode_response")
 		return nil, fmt.Errorf("failed to unmarshal Bocha response: %w", err)
 	}
 	if response.Code != 0 && response.Code != bochaCode(http.StatusOK) {
+		_ = call.Finish(usage.StatusFailed, nil, nil, fmt.Sprintf("api_code_%d", response.Code))
 		return nil, fmt.Errorf("Bocha API returned code %d", response.Code)
 	}
 	results := make([]*types.WebSearchResult, 0, len(response.Data.WebPages.Value))
@@ -154,6 +164,7 @@ func (p *BochaProvider) Search(ctx context.Context, request types.WebSearchReque
 		}
 	}
 	logger.Infof(ctx, "[WebSearch][Bocha] returned %d results", len(results))
+	_ = call.Finish(usage.StatusCompleted, nil, types.JSONMap{"results": len(results)}, "")
 	return results, nil
 }
 

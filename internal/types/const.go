@@ -34,6 +34,10 @@ const (
 	// AuditAPIKeyContextKey carries the API key id/name for activity
 	// attribution only. It is not an authorization grant.
 	AuditAPIKeyContextKey ContextKey = "AuditAPIKey"
+	// UsageAttributionContextKey carries the verified, tenant-bound HomeClaw
+	// billing identity. Its value is opaque to this package; only usage may
+	// create or interpret it. Detached work must retain the original actor.
+	UsageAttributionContextKey ContextKey = "HomeClawUsageAttribution"
 	// TenantRoleContextKey is the context key for the caller's TenantRole
 	// in the currently active tenant (loaded by the auth middleware from
 	// the tenant_members table). See TenantRoleFromContext.

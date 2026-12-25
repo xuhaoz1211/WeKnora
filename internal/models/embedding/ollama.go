@@ -7,6 +7,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/models/utils/ollama"
+	"github.com/Tencent/WeKnora/internal/usage"
 	ollamaapi "github.com/ollama/ollama/api"
 )
 
@@ -110,6 +111,7 @@ func (e *OllamaEmbedder) BatchEmbed(ctx context.Context, texts []string) ([][]fl
 
 	// Send request
 	startTime := time.Now()
+	ctx = usage.WithModel(ctx, e.modelID, "embedding")
 	resp, err := e.ollamaService.Embeddings(ctx, req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get embedding vectors: %w", err)

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/usage"
 	"github.com/sirupsen/logrus"
 )
 
@@ -366,6 +367,41 @@ func TestCloneContextKeepsTheNonInteractiveOAuthMark(t *testing.T) {
 	}
 	if types.IsMCPOAuthNonInteractive(CloneContext(context.Background())) {
 		t.Fatal("IsMCPOAuthNonInteractive(cloned) = true for an unmarked context, want interactive prompts to stay possible")
+	}
+}
+
+func TestCloneContextPreservesVerifiedUsageAttribution(t *testing.T) {
+	t.Parallel()
+
+	original := &usage.Attribution{
+		TenantID:       42,
+		TicketID:       "ticket-1",
+		OrganizationID: "org-1",
+		AccountID:      "account-1",
+		OperationID:    "operation-1",
+		OperationType:  "knowledge_qa",
+	}
+	ctx := usage.WithAttribution(context.Background(), original)
+	ctx = context.WithValue(ctx, types.LangfuseTraceContextKey, "trace-handle")
+
+	for name, clone := range map[string]func(context.Context) context.Context{
+		"detached":               CloneContext,
+		"detached without trace": CloneContextWithoutTrace,
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := usage.AttributionFromContext(clone(ctx))
+			if got == nil {
+				t.Fatal("verified billing attribution was dropped; member usage would become native tenant-common usage")
+			}
+			if got.TenantID != original.TenantID || got.AccountID != original.AccountID ||
+				got.OperationID != original.OperationID || got.OperationType != original.OperationType {
+				t.Fatalf("attribution changed across detach: got %+v, want %+v", got, original)
+			}
+		})
+	}
+
+	if got := usage.AttributionFromContext(CloneContextWithoutTrace(ctx)); got == nil {
+		t.Fatal("removing tracing must not remove billing attribution")
 	}
 }
 

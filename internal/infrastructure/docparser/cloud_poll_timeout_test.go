@@ -63,7 +63,7 @@ func TestPaddleOCRVLCloudPollStopsAtConfiguredTimeout(t *testing.T) {
 	done := make(chan error, 1)
 	start := time.Now()
 	go func() {
-		_, pollErr := reader.pollJob(ctx, "job-1")
+		_, _, pollErr := reader.pollJob(ctx, "job-1")
 		done <- pollErr
 	}()
 

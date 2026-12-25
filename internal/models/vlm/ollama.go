@@ -6,6 +6,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/models/utils/ollama"
+	"github.com/Tencent/WeKnora/internal/usage"
 	ollamaapi "github.com/ollama/ollama/api"
 )
 
@@ -69,6 +70,7 @@ func (v *OllamaVLM) PredictWithOptions(
 	logger.Infof(ctx, "[VLM] Calling Ollama API, model=%s, numImages=%d, totalImageSize=%d", v.modelName, len(images), totalImageSize)
 
 	var result, doneReason string
+	ctx = usage.WithModel(ctx, v.modelID, "vlm")
 	err := v.ollamaService.Chat(ctx, chatReq, func(resp ollamaapi.ChatResponse) error {
 		result = resp.Message.Content
 		doneReason = resp.DoneReason
