@@ -122,9 +122,11 @@ func (s *stubAgentRepoForModelDelete) ListNamesBySandboxConfigID(context.Context
 }
 
 type stubModelRepoForDelete struct {
-	model  *types.Model
-	delete func(id string) error
-	update func(model *types.Model) error
+	model   *types.Model
+	models  []*types.Model
+	listErr error
+	delete  func(id string) error
+	update  func(model *types.Model) error
 }
 
 func (s *stubModelRepoForDelete) Create(context.Context, *types.Model) error { return nil }
@@ -136,7 +138,7 @@ func (s *stubModelRepoForDelete) GetByID(_ context.Context, _ uint64, id string)
 }
 
 func (s *stubModelRepoForDelete) List(context.Context, uint64, types.ModelType, types.ModelSource) ([]*types.Model, error) {
-	return nil, nil
+	return s.models, s.listErr
 }
 
 func (s *stubModelRepoForDelete) Update(_ context.Context, model *types.Model) error {

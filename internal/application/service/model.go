@@ -681,6 +681,20 @@ func (s *modelService) GetRerankModel(ctx context.Context, modelId string) (rera
 		return nil, err
 	}
 
+	// This is the final provider boundary for explicit tenant, request, agent,
+	// and less common internal paths. Auto-selection already prefers gateway
+	// rerankers; this guard also prevents a stale direct ID from reaching a
+	// provider in a HomeClaw-managed workspace. Native BYOK stays unchanged.
+	if !isHomeClawGatewayModel(model) {
+		models, listErr := s.ListModels(ctx)
+		if listErr != nil {
+			return nil, fmt.Errorf("verify rerank provider boundary: %w", listErr)
+		}
+		if hasHomeClawGatewayModel(models) {
+			return nil, fmt.Errorf("direct rerank model %s is disabled in a HomeClaw-managed workspace", model.ID)
+		}
+	}
+
 	logger.Infof(ctx, "Getting rerank model: %s, source: %s", model.Name, model.Source)
 
 	appID, appSecret := s.resolveWeKnoraCloudCredentials(ctx, &model.Parameters)

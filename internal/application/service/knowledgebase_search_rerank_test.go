@@ -102,6 +102,64 @@ func rerankTestCandidates() []*types.SearchResult {
 	}
 }
 
+func TestResolveRerankModelID_HomeClawManagedAutoSelection(t *testing.T) {
+	t.Parallel()
+	const gatewayKey = "hcwg1.00000000-0000-0000-0000-000000000001.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	models := newRerankModelService()
+	models.availableModels = []*types.Model{
+		{ID: "rr-direct", Type: types.ModelTypeRerank, Status: types.ModelStatusActive, IsDefault: true},
+		{ID: "gateway-chat", Type: types.ModelTypeKnowledgeQA, Status: types.ModelStatusActive,
+			Parameters: types.ModelParameters{APIKey: gatewayKey}},
+	}
+
+	id, source, err := resolveRerankModelID(context.Background(), models, "", nil)
+	require.NoError(t, err)
+	assert.Empty(t, id, "a managed workspace must not silently fall back to direct rerank")
+	assert.Empty(t, source)
+	assert.Empty(t, pickWorkspaceRerankModelID(models.availableModels))
+
+	models.availableModels = append(models.availableModels, &types.Model{
+		ID: "rr-gateway", Type: types.ModelTypeRerank, Status: types.ModelStatusActive,
+		Parameters: types.ModelParameters{APIKey: gatewayKey},
+	})
+	id, source, err = resolveRerankModelID(context.Background(), models, "", nil)
+	require.NoError(t, err)
+	assert.Equal(t, "rr-gateway", id, "a direct default must not outrank a gateway reranker")
+	assert.Equal(t, types.RerankModelSourceAuto, source)
+	assert.Equal(t, "rr-gateway", pickWorkspaceRerankModelID(models.availableModels))
+
+	// A syntactically invalid hcwg1 token and an ordinary key do not change
+	// native direct/BYOK auto-selection.
+	models.availableModels[1].Parameters.APIKey = "hcwg1.not-a-credential"
+	id, _, err = resolveRerankModelID(context.Background(), models, "", nil)
+	require.NoError(t, err)
+	assert.Equal(t, "rr-gateway", id, "the valid gateway reranker still marks the workspace as managed")
+	models.availableModels[2].Parameters.APIKey = "ordinary-vendor-key"
+	id, _, err = resolveRerankModelID(context.Background(), models, "", nil)
+	require.NoError(t, err)
+	assert.Equal(t, "rr-direct", id)
+	assert.False(t, hasHomeClawGatewayModel(models.availableModels))
+}
+
+func TestGetRerankModel_ManagedWorkspaceRejectsDirectBeforeConstruction(t *testing.T) {
+	t.Parallel()
+	const gatewayKey = "hcwg1.00000000-0000-0000-0000-000000000001.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	direct := &types.Model{ID: "rr-direct", Type: types.ModelTypeRerank, Status: types.ModelStatusActive}
+	gateway := &types.Model{
+		ID: "gateway-chat", Type: types.ModelTypeKnowledgeQA, Status: types.ModelStatusActive,
+		Parameters: types.ModelParameters{APIKey: gatewayKey},
+	}
+	svc := NewModelService(&stubModelRepoForDelete{
+		model: direct, models: []*types.Model{direct, gateway},
+	}, nil, nil, nil, nil, nil)
+	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(1))
+
+	reranker, err := svc.GetRerankModel(ctx, direct.ID)
+	require.Error(t, err)
+	assert.Nil(t, reranker)
+	assert.Contains(t, err.Error(), "direct rerank model")
+}
+
 func TestRerankCandidates_reranksAndKeepsModelSource(t *testing.T) {
 	t.Parallel()
 	models := newRerankModelService()

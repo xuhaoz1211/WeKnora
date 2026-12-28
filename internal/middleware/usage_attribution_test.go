@@ -69,10 +69,73 @@ func TestHomeClawUsageAttributionAccessAndTenantBinding(t *testing.T) {
 			response := httptest.NewRecorder()
 			router.ServeHTTP(response, request)
 			assert.Equal(t, tc.wantStatus, response.Code)
+			assert.Equal(t, usage.HomeClawModelGatewayCapability,
+				response.Header().Get(usage.HomeClawModelGatewayCapabilityHeader))
 			if tc.wantUser != "" {
 				assert.Contains(t, response.Body.String(), tc.wantUser)
 				assert.Contains(t, response.Body.String(), "org-1")
 			}
+		})
+	}
+}
+
+func TestHomeClawUsageAttributionBindsRequestIDHeaderToOperationID(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const secret = "middleware-attribution-test-secret"
+	t.Setenv(HomeClawUsageAttributionSecretEnv, secret)
+	now := time.Now().UTC()
+	ticket, err := usage.SealAttribution(&usage.Attribution{TenantID: 7, TicketID: "ticket-req",
+		OrganizationID: "org-1", AccountID: "account-1", OperationID: "operation-1",
+		OperationType: "knowledge_search", IssuedAt: now.Add(-time.Second), ExpiresAt: now.Add(time.Minute)}, secret)
+	require.NoError(t, err)
+
+	cases := []struct {
+		name       string
+		scope      *types.TenantAPIKeyScope
+		ticket     string
+		requestID  string
+		wantStatus int
+	}{
+		// The handler answers 418 once a verified attribution reached the
+		// context, so wantStatus pins both the accept/reject decision and
+		// whether the request was allowed to carry an identity.
+		{name: "matching request id accepted", scope: &types.TenantAPIKeyScope{FullAccess: true},
+			ticket: ticket, requestID: "operation-1", wantStatus: http.StatusTeapot},
+		{name: "mismatched request id rejected", scope: &types.TenantAPIKeyScope{FullAccess: true},
+			ticket: ticket, requestID: "operation-other", wantStatus: http.StatusForbidden},
+		{name: "native request without ticket never self-reports", scope: &types.TenantAPIKeyScope{FullAccess: true},
+			requestID: "operation-1", wantStatus: http.StatusOK},
+		{name: "browser JWT with request id but no ticket stays native", requestID: "operation-1",
+			wantStatus: http.StatusOK},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			router := gin.New()
+			router.Use(func(c *gin.Context) {
+				ctx := context.WithValue(c.Request.Context(), types.TenantIDContextKey, uint64(7))
+				if tc.scope != nil {
+					ctx = types.WithTenantAPIKeyScope(ctx, *tc.scope)
+				}
+				c.Request = c.Request.WithContext(ctx)
+				c.Next()
+			}, HomeClawUsageAttribution())
+			router.GET("/", func(c *gin.Context) {
+				if usage.AttributionFromContext(c.Request.Context()) != nil {
+					c.Status(http.StatusTeapot)
+					return
+				}
+				c.Status(http.StatusOK)
+			})
+			request := httptest.NewRequest(http.MethodGet, "/", nil)
+			if tc.ticket != "" {
+				request.Header.Set(usage.AttributionHeader, tc.ticket)
+			}
+			if tc.requestID != "" {
+				request.Header.Set(usage.HomeClawRequestIDHeader, tc.requestID)
+			}
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, request)
+			assert.Equal(t, tc.wantStatus, response.Code)
 		})
 	}
 }

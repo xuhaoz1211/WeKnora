@@ -30,6 +30,12 @@ func (t *SDKTransport) RoundTrip(request *http.Request) (*http.Response, error) 
 	if base == nil {
 		base = http.DefaultTransport
 	}
+	if PrepareGatewayRequest(request) {
+		// A HomeClaw model-gateway call is settled by HomeClaw's own vendor
+		// receipt; the SDK transport must neither meter it again nor strip the
+		// correlation header the gateway needs.
+		return base.RoundTrip(request)
+	}
 	call, err := Start(request.Context(), SDKRequest(
 		request.Context(), t.modelName, t.service, HTTPFactsFromContext(request.Context()),
 	))

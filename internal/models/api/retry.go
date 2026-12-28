@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/usage"
+	"github.com/google/uuid"
 )
 
 // RetryPolicy describes how often to retry a failed request and how long to
@@ -57,6 +59,10 @@ func (p RetryPolicy) delay(attempt int) time.Duration {
 func (e Endpoint) PostJSONWithRetry(
 	ctx context.Context, url string, body, out any, policy RetryPolicy, label string,
 ) error {
+	// One UUID belongs to the whole logical request. Every transport attempt
+	// uses the derived context, while a later independent request gets a new
+	// key even when its operation, model, and body are identical.
+	ctx = usage.WithIdempotencyKey(ctx, uuid.NewString())
 	return withRetry(ctx, policy, label, func() error {
 		return e.PostJSON(ctx, url, body, out)
 	})

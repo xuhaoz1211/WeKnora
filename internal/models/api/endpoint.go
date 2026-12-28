@@ -145,6 +145,24 @@ func (e Endpoint) newPost(ctx context.Context, url string, data []byte, contentT
 // Do sends the request and returns the response. Non-2xx responses are
 // turned into an error carrying the body so callers surface vendor messages.
 func (e Endpoint) Do(req *http.Request) (*http.Response, error) {
+	// The outbound correlation header is derived from the verified context
+	// attribution, never from inbound headers or static custom headers, and
+	// only a HomeClaw model gateway may receive it. Gateway calls are settled
+	// by HomeClaw's own vendor receipt, so this fork must not create a
+	// parallel usage event for them; every other destination keeps the normal
+	// metered event chain.
+	if usage.PrepareGatewayRequest(req) {
+		resp, err := e.httpClient().Do(req)
+		if err != nil {
+			return nil, &TransportError{Op: "send request", Err: err}
+		}
+		if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+			_ = resp.Body.Close()
+			return nil, &HTTPError{StatusCode: resp.StatusCode, Body: string(body), Header: resp.Header}
+		}
+		return resp, nil
+	}
 	call, err := usage.Start(req.Context(), usage.HTTPRequest(
 		req.Context(), e.ModelID, e.Model, req.URL.String(), req.Header.Get("Content-Type"),
 	))

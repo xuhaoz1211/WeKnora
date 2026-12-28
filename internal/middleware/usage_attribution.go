@@ -19,6 +19,7 @@ const HomeClawUsageAttributionSecretEnv = "HOMECLAW_USAGE_ATTRIBUTION_SECRET"
 // exported as tenant-public consumption.
 func HomeClawUsageAttribution() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		c.Header(usage.HomeClawModelGatewayCapabilityHeader, usage.HomeClawModelGatewayCapability)
 		ticket := c.GetHeader(usage.AttributionHeader)
 		if ticket == "" {
 			c.Next()
@@ -38,6 +39,18 @@ func HomeClawUsageAttribution() gin.HandlerFunc {
 		if err != nil {
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
 				"error": "Forbidden: invalid or expired usage attribution",
+			})
+			return
+		}
+		// The correlation header is honored only when it repeats the verified
+		// operation ID exactly. The check runs strictly after ticket
+		// verification, so a native/JWT/scoped/platform request can never pick
+		// up identity from this header; a mismatch means the two presented
+		// identities disagree and neither is trusted.
+		if requestID := c.GetHeader(usage.HomeClawRequestIDHeader); requestID != "" &&
+			requestID != attribution.OperationID {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+				"error": "Forbidden: X-HomeClaw-Request-Id does not match the usage attribution operation",
 			})
 			return
 		}
