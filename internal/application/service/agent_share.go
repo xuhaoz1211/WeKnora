@@ -63,7 +63,7 @@ func agentRequiresRerankModel(agent *types.CustomAgent) bool {
 // cannot be configured with one: the workspace's default active rerank
 // model, else its first active one, else none.
 func pickWorkspaceRerankModelID(models []*types.Model) string {
-	if model := types.PickDefaultModel(models, types.ModelTypeRerank); model != nil {
+	if model := pickWorkspaceRerankModel(models); model != nil {
 		return model.ID
 	}
 	return ""

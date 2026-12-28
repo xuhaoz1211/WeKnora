@@ -9,19 +9,24 @@ import (
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/Tencent/WeKnora/internal/usage"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 type titleGenerationModel struct {
-	messages []chat.Message
-	content  string
+	messages    []chat.Message
+	content     string
+	purpose     string
+	attribution *usage.Attribution
 }
 
 func (m *titleGenerationModel) Chat(
-	_ context.Context, messages []chat.Message, _ *chat.ChatOptions,
+	ctx context.Context, messages []chat.Message, _ *chat.ChatOptions,
 ) (*types.ChatResponse, error) {
 	m.messages = messages
+	m.purpose, _ = types.LLMCallMetadataFromContext(ctx)
+	m.attribution = usage.AttributionFromContext(ctx)
 	if m.content != "" {
 		return &types.ChatResponse{Content: m.content}, nil
 	}
@@ -99,6 +104,7 @@ func TestGenerateTitleSummarizesFirstUserMessageWithConfiguredModel(t *testing.T
 				wantModel = "qa-model"
 			}
 			assert.Equal(t, wantModel, models.selectedID)
+			assert.Equal(t, "session_title", model.purpose)
 			require.Len(t, model.messages, 2)
 			assert.Contains(t, model.messages[1].Content, messages[1].Content)
 			assert.NotContains(t, model.messages[1].Content, "later question")
@@ -118,7 +124,8 @@ func TestGenerateTitlePreservesExistingTitle(t *testing.T) {
 func TestGenerateTitleAsyncUsesWorkspaceUtilityDefault(t *testing.T) {
 	for _, explicit := range []string{"", "task-model"} {
 		t.Run("explicit="+explicit, func(t *testing.T) {
-			models := &titleGenerationModels{model: &titleGenerationModel{}, availableModels: []*types.Model{
+			model := &titleGenerationModel{}
+			models := &titleGenerationModels{model: model, availableModels: []*types.Model{
 				{ID: "chat", Type: types.ModelTypeKnowledgeQA, Status: types.ModelStatusActive, IsDefault: true},
 				{ID: "utility", Type: types.ModelTypeKnowledgeQA, Status: types.ModelStatusActive},
 			}}
@@ -130,6 +137,10 @@ func TestGenerateTitleAsyncUsesWorkspaceUtilityDefault(t *testing.T) {
 				sessionRepo:  repo,
 			}
 			ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(1))
+			ctx = usage.WithAttribution(ctx, &usage.Attribution{
+				TenantID: 1, OrganizationID: "org-1", AccountID: "member-1",
+				OperationID: "title-operation", OperationType: "session_title",
+			})
 			svc.GenerateTitleAsync(ctx, &types.Session{ID: "session", UserID: "owner"}, "hello", explicit, nil)
 			select {
 			case <-repo.done:
@@ -141,6 +152,10 @@ func TestGenerateTitleAsyncUsesWorkspaceUtilityDefault(t *testing.T) {
 				want = "utility"
 			}
 			assert.Equal(t, want, models.selectedID)
+			require.NotNil(t, model.attribution, "async title generation must not degrade to native tenant-common usage")
+			assert.Equal(t, "member-1", model.attribution.AccountID)
+			assert.Equal(t, "title-operation", model.attribution.OperationID)
+			assert.Equal(t, "session_title", model.purpose)
 		})
 	}
 }

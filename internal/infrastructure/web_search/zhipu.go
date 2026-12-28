@@ -14,6 +14,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/Tencent/WeKnora/internal/usage"
 )
 
 const (
@@ -139,25 +140,34 @@ func (p *ZhipuProvider) Search(
 	req.Header.Set("Content-Type", "application/json")
 
 	logger.Infof(ctx, "[WebSearch][Zhipu] query=%q maxResults=%d engine=%s", preparedQuery, maxResults, p.searchEngine)
+	call, err := startMeteredSearch(ctx, p.Name(), request)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := p.client.Do(req)
 	if err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "transport_error")
 		return nil, fmt.Errorf("failed to execute Zhipu request: %w", err)
 	}
 	defer resp.Body.Close()
 
 	respBody, err := readZhipuResponseBody(resp.Body)
 	if err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "read_response")
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
+		_ = call.Finish(usage.StatusFailed, nil, nil, fmt.Sprintf("http_%d", resp.StatusCode))
 		return nil, zhipuHTTPError(resp.StatusCode, respBody)
 	}
 
 	var response zhipuSearchResponse
 	if err := json.Unmarshal(respBody, &response); err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "decode_response")
 		return nil, fmt.Errorf("failed to unmarshal Zhipu response: %w", err)
 	}
 	if response.Error.Message != "" || response.Error.Code != "" {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "api_error")
 		return nil, fmt.Errorf("Zhipu API error (%s): %s", response.Error.Code, response.Error.Message)
 	}
 
@@ -183,6 +193,7 @@ func (p *ZhipuProvider) Search(
 		}
 	}
 	logger.Infof(ctx, "[WebSearch][Zhipu] returned %d results", len(results))
+	_ = call.Finish(usage.StatusCompleted, nil, types.JSONMap{"results": len(results)}, "")
 	return results, nil
 }
 

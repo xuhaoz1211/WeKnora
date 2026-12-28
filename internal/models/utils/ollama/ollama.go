@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/usage"
 	"github.com/ollama/ollama/api"
 )
 
@@ -339,11 +341,39 @@ func (s *OllamaService) Chat(ctx context.Context, req *api.ChatRequest, fn api.C
 	// The SDK accepts EOF even if no completion arrived, for both streaming
 	// and non-streaming requests. Do not let callers accept a partial answer
 	// or tool round as a successful response.
+	descriptor := usage.SDKRequest(ctx, req.Model, "chat", types.JSONMap{"messages": len(req.Messages)})
+	images := 0
+	for _, message := range req.Messages {
+		images += len(message.Images)
+	}
+	if images > 0 {
+		descriptor.Metrics["images"] = images
+	}
+	call, err := usage.Start(ctx, descriptor)
+	if err != nil {
+		return err
+	}
 	completed := false
-	err := s.client.Chat(ctx, req, func(resp api.ChatResponse) error {
+	var tokenUsage *types.TokenUsage
+	err = s.client.Chat(ctx, req, func(resp api.ChatResponse) error {
 		completed = completed || resp.Done
+		if resp.Done && (resp.PromptEvalCount > 0 || resp.EvalCount > 0) {
+			tokenUsage = &types.TokenUsage{
+				PromptTokens: resp.PromptEvalCount, CompletionTokens: resp.EvalCount,
+				TotalTokens: resp.PromptEvalCount + resp.EvalCount,
+			}
+		}
 		return fn(resp)
 	})
+	status := usage.StatusCompleted
+	errorCode := ""
+	if err != nil || !completed {
+		status = usage.StatusFailed
+		errorCode = "ollama_request_failed"
+	}
+	if finishErr := call.Finish(status, tokenUsage, nil, errorCode); finishErr != nil {
+		logger.Errorf(ctx, "[Usage] failed to finalize Ollama chat event: %v", finishErr)
+	}
 	if err != nil {
 		return err
 	}
@@ -363,7 +393,34 @@ func (s *OllamaService) Embeddings(ctx context.Context, req *api.EmbedRequest) (
 		return nil, err
 	}
 	// Use official client Embed method
-	return s.client.Embed(ctx, req)
+	inputItems := 0
+	switch input := req.Input.(type) {
+	case []string:
+		inputItems = len(input)
+	case string:
+		inputItems = 1
+	}
+	call, err := usage.Start(ctx, usage.SDKRequest(
+		ctx, req.Model, "embedding", types.JSONMap{"input_items": inputItems},
+	))
+	if err != nil {
+		return nil, err
+	}
+	resp, err := s.client.Embed(ctx, req)
+	status := usage.StatusCompleted
+	errorCode := ""
+	if err != nil {
+		status = usage.StatusFailed
+		errorCode = "ollama_embedding_failed"
+	}
+	var tokenUsage *types.TokenUsage
+	if resp != nil && resp.PromptEvalCount > 0 {
+		tokenUsage = &types.TokenUsage{PromptTokens: resp.PromptEvalCount, TotalTokens: resp.PromptEvalCount}
+	}
+	if finishErr := call.Finish(status, tokenUsage, nil, errorCode); finishErr != nil {
+		logger.Errorf(ctx, "[Usage] failed to finalize Ollama embedding event: %v", finishErr)
+	}
+	return resp, err
 }
 
 // Generate generates text (used for Rerank)

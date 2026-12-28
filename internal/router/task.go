@@ -18,6 +18,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/tracing/langfuse"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/Tencent/WeKnora/internal/usage"
 	"github.com/hibiken/asynq"
 	"go.uber.org/dig"
 )
@@ -253,6 +254,7 @@ func RunAsynqServer(params AsynqTaskParams) *asynq.ServeMux {
 	// leaving user-facing interactive chat ungated. Installed early so all
 	// downstream handlers (and their model calls) inherit the flag.
 	mux.Use(backgroundTaskMiddleware())
+	mux.Use(usage.AsynqMiddleware())
 
 	// Install Langfuse middleware BEFORE handler registration so every task
 	// type is automatically wrapped. When Langfuse is disabled the middleware

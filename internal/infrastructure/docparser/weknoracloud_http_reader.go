@@ -14,6 +14,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/models/utils"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/usage"
 	secutils "github.com/Tencent/WeKnora/internal/utils"
 	"github.com/google/uuid"
 )
@@ -31,6 +32,7 @@ const (
 type WeKnoraCloudSignedDocumentReader struct {
 	appID               string
 	apiKey              string
+	baseURL             string
 	client              *http.Client
 	initialPollInterval time.Duration
 	maxPollInterval     time.Duration
@@ -49,6 +51,7 @@ func NewWeKnoraCloudSignedDocumentReader(appID, apiKey string) (*WeKnoraCloudSig
 	return &WeKnoraCloudSignedDocumentReader{
 		appID:               appID,
 		apiKey:              apiKey,
+		baseURL:             weKnoraCloudReaderBaseURL,
 		initialPollInterval: 500 * time.Millisecond,
 		maxPollInterval:     10 * time.Second,
 		pollTimeout:         requestTimeoutFromEnv("WEKNORA_WEKNORACLOUD_TIMEOUT", defaultWeKnoraCloudPollTimeout),
@@ -93,38 +96,60 @@ func (p *WeKnoraCloudSignedDocumentReader) Read(ctx context.Context, req *types.
 		logger.Errorf(context.Background(), "[WeKnoraCloud] marshal read request: %v", err)
 		return nil, fmt.Errorf("http marshal read request: %w", err)
 	}
-	httpReq, err := p.newSignedRequest(ctx, http.MethodPost, weKnoraCloudReaderBaseURL+"/reader", jsonBody)
+	httpReq, err := p.newSignedRequest(ctx, http.MethodPost, p.baseURL+"/reader", jsonBody)
 	if err != nil {
 		logger.Errorf(context.Background(), "[WeKnoraCloud] signed read request: %v", err)
 		return nil, err
 	}
+	// One event per billable parse task: submit plus polling settle as a single
+	// fact because the vendor bills the task, not each poll. Registration
+	// failure refuses the paid submit.
+	call, err := usage.Start(ctx, usage.Request{
+		ModelName: WeKnoraCloudEngineName,
+		Service:   "docreader",
+		Metrics:   types.JSONMap{"documents": 1},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("register docreader usage: %w", err)
+	}
 	resp, err := p.client.Do(httpReq)
 	if err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "transport_error")
 		logger.Errorf(context.Background(), "[WeKnoraCloud] http read request failed: %v", err)
 		return nil, fmt.Errorf("http read failed: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusAccepted && resp.StatusCode != http.StatusOK {
 		preview := readErrorPreview(resp.Body)
+		_ = call.Finish(usage.StatusFailed, nil, nil, fmt.Sprintf("http_%d", resp.StatusCode))
 		logger.Errorf(context.Background(), "[WeKnoraCloud] http read unexpected status %d: %s",
 			resp.StatusCode, preview)
 		return nil, fmt.Errorf("http read status %d: %s", resp.StatusCode, preview)
 	}
 	bodyBytes, err := readCapped(resp.Body, maxJSONResponseBytes)
 	if err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "submit_read_failed")
 		return nil, fmt.Errorf("http read response: %w", err)
 	}
 	var submit weKnoraCloudAsyncSubmitResponse
 	if err := json.Unmarshal(bodyBytes, &submit); err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "submit_decode_failed")
 		logger.Errorf(context.Background(), "[WeKnoraCloud] decode read submit response: %v", err)
 		return nil, fmt.Errorf("http decode read submit response: %w", err)
 	}
 	if strings.TrimSpace(submit.TaskID) == "" {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "submit_missing_task_id")
 		logger.Errorf(context.Background(), "[WeKnoraCloud] submit response missing task_id (status=%q message=%q)", submit.Status, submit.Message)
 		return nil, fmt.Errorf("weknoracloud docreader submit response missing task_id")
 	}
 	logger.Infof(ctx, "[WeKnoraCloud] task submitted task_id=%s file=%q type=%q", submit.TaskID, req.FileName, req.FileType)
-	return p.pollTaskResult(ctx, submit.TaskID)
+	result, err := p.pollTaskResult(ctx, submit.TaskID)
+	if err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "task_failed")
+		return nil, err
+	}
+	_ = call.Finish(usage.StatusCompleted, nil, nil, "")
+	return result, nil
 }
 
 type weKnoraCloudAsyncSubmitResponse struct {
@@ -152,7 +177,7 @@ func (p *WeKnoraCloudSignedDocumentReader) pollTaskResult(ctx context.Context, t
 		pollCtx, cancel = context.WithTimeout(ctx, p.pollTimeout)
 		defer cancel()
 	}
-	statusURL := weKnoraCloudReaderBaseURL + "/" + taskID
+	statusURL := p.baseURL + "/" + taskID
 	currentInterval := p.initialPollInterval
 	for {
 		httpReq, err := p.newSignedRequest(pollCtx, http.MethodGet, statusURL, nil)

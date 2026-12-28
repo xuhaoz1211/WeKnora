@@ -13,6 +13,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/Tencent/WeKnora/internal/usage"
 )
 
 const (
@@ -102,21 +103,29 @@ func (p *MetasoProvider) Search(ctx context.Context, request types.WebSearchRequ
 	req.Header.Set("Content-Type", "application/json")
 
 	logger.Infof(ctx, "[WebSearch][Metaso] query=%q maxResults=%d scope=%s", query, maxResults, p.scope)
+	call, err := startMeteredSearch(ctx, p.Name(), request)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := p.client.Do(req)
 	if err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "transport_error")
 		return nil, fmt.Errorf("failed to execute Metaso request: %w", err)
 	}
 	defer resp.Body.Close()
 	respBody, err := readMetasoResponseBody(resp.Body)
 	if err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "read_response")
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
+		_ = call.Finish(usage.StatusFailed, nil, nil, fmt.Sprintf("http_%d", resp.StatusCode))
 		return nil, metasoHTTPError(resp.StatusCode, respBody)
 	}
 
 	var response metasoSearchResponse
 	if err := json.Unmarshal(respBody, &response); err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "decode_response")
 		return nil, fmt.Errorf("failed to unmarshal Metaso response: %w", err)
 	}
 	items, arrayName := response.itemsForScope(p.scope)
@@ -142,6 +151,7 @@ func (p *MetasoProvider) Search(ctx context.Context, request types.WebSearchRequ
 	}
 	logger.Infof(ctx, "[WebSearch][Metaso] scope=%s array=%s returned=%d",
 		p.scope, arrayName, len(results))
+	_ = call.Finish(usage.StatusCompleted, nil, types.JSONMap{"results": len(results)}, "")
 	return results, nil
 }
 

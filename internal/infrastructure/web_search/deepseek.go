@@ -16,6 +16,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/Tencent/WeKnora/internal/usage"
 	"github.com/Tencent/WeKnora/internal/utils"
 )
 
@@ -100,21 +101,29 @@ func (p *DeepSeekProvider) Search(
 		maxResults = maxDeepSeekResults
 	}
 
+	call, err := startMeteredSearch(ctx, p.Name(), request)
+	if err != nil {
+		return nil, err
+	}
 	status, body, err := p.postJSON(ctx, deepseekSearchPath, deepseekSearchRequest{
 		Query: prepared,
 		Count: maxResults,
 	})
 	if err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "transport_error")
 		return nil, fmt.Errorf("failed to execute DeepSeek search: %w", err)
 	}
 	if status != http.StatusOK {
+		_ = call.Finish(usage.StatusFailed, nil, nil, fmt.Sprintf("http_%d", status))
 		return nil, deepseekHTTPError(status, body)
 	}
 	var response deepseekSearchResponse
 	if err := json.Unmarshal(body, &response); err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "decode_response")
 		return nil, fmt.Errorf("failed to unmarshal DeepSeek search response: %w", err)
 	}
 	if message := strings.TrimSpace(response.Error.Message); message != "" && len(response.Results) == 0 {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "api_error")
 		return nil, fmt.Errorf("DeepSeek API error: %s", message)
 	}
 
@@ -146,6 +155,7 @@ func (p *DeepSeekProvider) Search(
 		}
 	}
 	logger.Infof(ctx, "[WebSearch][DeepSeek] query=%q returned %d results", prepared, len(results))
+	_ = call.Finish(usage.StatusCompleted, nil, types.JSONMap{"results": len(results)}, "")
 	return results, nil
 }
 
@@ -166,8 +176,13 @@ func (p *DeepSeekProvider) Fetch(ctx context.Context, pageURL string) (*types.We
 			Err: fmt.Errorf("URL rejected: %w", err),
 		}
 	}
+	call, err := startMeteredFetch(ctx, p.Name())
+	if err != nil {
+		return nil, err
+	}
 	status, body, err := p.postJSON(ctx, deepseekFetchPath, deepseekFetchRequest{URL: pageURL})
 	if err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "transport_error")
 		if errors.Is(err, errResponseTooLarge) {
 			return nil, &webfetch.FetchError{
 				Code: webfetch.ErrorBodyTooLarge, Retryable: false,
@@ -180,14 +195,17 @@ func (p *DeepSeekProvider) Fetch(ctx context.Context, pageURL string) (*types.We
 		return nil, fmt.Errorf("failed to execute DeepSeek fetch: %w", err)
 	}
 	if status != http.StatusOK {
+		_ = call.Finish(usage.StatusFailed, nil, nil, fmt.Sprintf("http_%d", status))
 		return nil, deepseekFetchStatusError(status, body)
 	}
 	var response deepseekFetchResponse
 	if err := json.Unmarshal(body, &response); err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "decode_response")
 		return nil, fmt.Errorf("failed to unmarshal DeepSeek fetch response: %w", err)
 	}
 	message := strings.TrimSpace(response.Error.Message)
 	if message != "" && strings.TrimSpace(response.Content) == "" {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "api_error")
 		return nil, &webfetch.FetchError{
 			Code: webfetch.ErrorHTTPStatus, Retryable: false,
 			Err: fmt.Errorf("DeepSeek API error: %s", message),
@@ -195,12 +213,14 @@ func (p *DeepSeekProvider) Fetch(ctx context.Context, pageURL string) (*types.We
 	}
 	content := strings.TrimSpace(response.Content)
 	if content == "" {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "empty_content")
 		return nil, &webfetch.FetchError{
 			Code: webfetch.ErrorEmptyContent, Retryable: false,
 			Err: fmt.Errorf("DeepSeek fetch returned empty content"),
 		}
 	}
 	logger.Infof(ctx, "[WebFetch][DeepSeek] fetched host=%s → %d chars", parsed.Hostname(), len(content))
+	_ = call.Finish(usage.StatusCompleted, nil, types.JSONMap{"content_chars": len(content)}, "")
 	return &types.WebPage{Title: strings.TrimSpace(response.Title), Content: content, Source: p.Name()}, nil
 }
 

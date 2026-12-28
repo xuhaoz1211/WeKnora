@@ -14,6 +14,8 @@ import (
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/models/api"
 	"github.com/Tencent/WeKnora/internal/models/utils"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/usage"
 	"github.com/google/uuid"
 )
 
@@ -160,21 +162,42 @@ func (v *WeKnoraCloudVLM) PredictWithOptions(
 	}
 
 	totalImageSize := 0
+	imageCount := 0
 	for _, img := range imgBytesList {
 		totalImageSize += len(img)
+		if len(img) > 0 {
+			imageCount++
+		}
+	}
+	// One event per real vendor request. Registration failure refuses the paid
+	// call; the vendor answer is metered through FinishResponse, which keeps
+	// only usage counters and never the prompt or answer text.
+	call, err := usage.Start(ctx, usage.Request{
+		ModelID:   v.modelID,
+		ModelName: v.effectiveModelName(),
+		Service:   "vlm",
+		Metrics:   types.JSONMap{"images": imageCount, "messages": 1},
+	})
+	if err != nil {
+		return "", fmt.Errorf("weknoracloud VLM: register model usage: %w", err)
 	}
 	logger.Infof(ctx, "[VLM] Calling WeKnoraCloud API, model=%s, baseURL=%s, numImages=%d, totalImageSize=%d",
 		v.effectiveModelName(), v.baseURL, len(imgBytesList), totalImageSize)
 
 	resp, err := v.client.Do(req)
 	if err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "transport_error")
 		return "", fmt.Errorf("weknoracloud VLM: do request: %w", err)
 	}
 	defer resp.Body.Close()
 
 	respBytes, err := readWeKnoraCloudVLMResponse(resp)
 	if err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "weknoracloud_vlm_request_failed")
 		return "", err
+	}
+	if finishErr := call.FinishResponse(usage.StatusCompleted, respBytes, ""); finishErr != nil {
+		logger.Errorf(ctx, "[Usage] failed to finalize WeKnoraCloud VLM event: %v", finishErr)
 	}
 
 	var vlmResp weKnoraCloudVLMResponse

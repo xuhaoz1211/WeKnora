@@ -13,6 +13,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/Tencent/WeKnora/internal/usage"
 )
 
 const braveSearchURL = "https://api.search.brave.com/res/v1/web/search"
@@ -69,12 +70,18 @@ func (p *BraveProvider) Search(
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("X-Subscription-Token", p.apiKey)
+	call, err := startMeteredSearch(ctx, p.Name(), request)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := p.client.Do(req)
 	if err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "transport_error")
 		return nil, fmt.Errorf("brave search request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_ = call.Finish(usage.StatusFailed, nil, nil, fmt.Sprintf("http_%d", resp.StatusCode))
 		return nil, fmt.Errorf("brave search returned HTTP %d", resp.StatusCode)
 	}
 	const maxResponse = 4 << 20
@@ -97,6 +104,7 @@ func (p *BraveProvider) Search(
 		} `json:"web"`
 	}
 	if err := json.Unmarshal(body, &response); err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "decode_response")
 		return nil, fmt.Errorf("decode Brave response: %w", err)
 	}
 	results := make([]*types.WebSearchResult, 0, min(maxResults, len(response.Web.Results)))
@@ -112,5 +120,6 @@ func (p *BraveProvider) Search(
 			break
 		}
 	}
+	_ = call.Finish(usage.StatusCompleted, nil, map[string]any{"results": len(results)}, "")
 	return results, nil
 }

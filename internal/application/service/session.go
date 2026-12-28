@@ -1116,7 +1116,7 @@ func (s *sessionService) GenerateTitle(ctx context.Context,
 
 	// Call model to generate title
 	thinking := false
-	response, err := chatModel.Chat(ctx, chatMessages, &chat.ChatOptions{
+	response, err := chatModel.Chat(types.WithLLMCallMetadata(ctx, "session_title", ""), chatMessages, &chat.ChatOptions{
 		Temperature: 0.3,
 		Thinking:    &thinking,
 	})
@@ -1162,29 +1162,11 @@ func (s *sessionService) GenerateTitleAsync(
 	modelID string,
 	eventBus *event.EventBus,
 ) {
-	// Use context tenant (effective tenant when using shared agent) so ListModels/GetChatModel find the agent's model.
-	// The session row itself is still updated by its persisted tenant/user owner scope.
-	tenantID := ctx.Value(types.TenantIDContextKey)
-	requestID := ctx.Value(types.RequestIDContextKey)
-	language := ctx.Value(types.LanguageContextKey)
-	// Keep the Langfuse trace handle so the async title generation shows up
-	// as a child of the same trace as the originating chat request.
-	langfuseTrace := ctx.Value(types.LangfuseTraceContextKey)
+	// Detach through the central clone policy so the verified billing identity
+	// survives along with tenant, request and tracing context. Rebuilding only
+	// selected values here used to turn title generation into native usage.
+	bgCtx := logger.CloneContext(ctx)
 	go func() {
-		bgCtx := context.Background()
-		if tenantID != nil {
-			bgCtx = context.WithValue(bgCtx, types.TenantIDContextKey, tenantID)
-		}
-		if requestID != nil {
-			bgCtx = context.WithValue(bgCtx, types.RequestIDContextKey, requestID)
-		}
-		if language != nil {
-			bgCtx = context.WithValue(bgCtx, types.LanguageContextKey, language)
-		}
-		if langfuseTrace != nil {
-			bgCtx = context.WithValue(bgCtx, types.LangfuseTraceContextKey, langfuseTrace)
-		}
-
 		// Skip if title already exists
 		if session.Title != "" {
 			return

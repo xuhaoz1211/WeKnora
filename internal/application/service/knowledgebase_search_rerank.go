@@ -9,8 +9,44 @@ import (
 	"github.com/Tencent/WeKnora/internal/reranking"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/Tencent/WeKnora/internal/usage"
 	secutils "github.com/Tencent/WeKnora/internal/utils"
 )
+
+// isHomeClawGatewayModel recognizes the credential, not a mutable URL,
+// provider, model name, or management label. Malformed hcwg1 credentials do
+// not put an otherwise native BYOK workspace into managed mode.
+func isHomeClawGatewayModel(model *types.Model) bool {
+	return model != nil && usage.IsHomeClawGatewayAuth("Bearer "+model.Parameters.APIKey)
+}
+
+// pickWorkspaceRerankModel preserves native direct/BYOK behavior. Once a
+// workspace has a valid HomeClaw gateway model, automatic selection is
+// restricted to gateway rerankers; legacy direct models must not silently
+// receive retrieval text merely because they are still configured.
+func pickWorkspaceRerankModel(models []*types.Model) *types.Model {
+	managed := false
+	gatewayModels := make([]*types.Model, 0, len(models))
+	for _, model := range models {
+		if isHomeClawGatewayModel(model) {
+			managed = true
+			gatewayModels = append(gatewayModels, model)
+		}
+	}
+	if managed {
+		return types.PickDefaultModel(gatewayModels, types.ModelTypeRerank)
+	}
+	return types.PickDefaultModel(models, types.ModelTypeRerank)
+}
+
+func hasHomeClawGatewayModel(models []*types.Model) bool {
+	for _, model := range models {
+		if isHomeClawGatewayModel(model) {
+			return true
+		}
+	}
+	return false
+}
 
 // resolveRerankModelID picks the rerank model for a retrieval API request:
 // the requested ID, else the tenant RetrievalConfig, else the tenant's first
@@ -48,7 +84,7 @@ func resolveRerankModelID(
 		logger.Warnf(ctx, "Rerank model auto-detection failed: %v", err)
 		return "", "", nil
 	}
-	if model := types.PickDefaultModel(models, types.ModelTypeRerank); model != nil {
+	if model := pickWorkspaceRerankModel(models); model != nil {
 		return model.ID, types.RerankModelSourceAuto, nil
 	}
 	return "", "", nil

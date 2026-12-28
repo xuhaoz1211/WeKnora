@@ -204,7 +204,7 @@ func (e *EvaluationService) Evaluation(ctx context.Context,
 		// 获取默认的重排模型
 		models, err := e.modelService.ListModels(ctx)
 		if err == nil {
-			if model := types.PickDefaultModel(models, types.ModelTypeRerank); model != nil {
+			if model := pickWorkspaceRerankModel(models); model != nil {
 				rerankModelID = model.ID
 			}
 		}

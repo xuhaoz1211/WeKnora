@@ -28,6 +28,7 @@ func newVolcengineClient(config *RerankerConfig, resolved *modelruntime.Resolved
 			Model:       resolved.RemoteModel,
 			Region:      config.ExtraConfig["region"],
 			Instruction: config.ExtraConfig["instruction"],
+			ModelID:     config.ModelID,
 			Client: newRerankHTTPClient(
 				30 * time.Second,
 			),

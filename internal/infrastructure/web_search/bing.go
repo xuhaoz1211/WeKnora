@@ -12,6 +12,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/Tencent/WeKnora/internal/usage"
 )
 
 const (
@@ -83,7 +84,7 @@ func (p *BingProvider) Search(
 	if err != nil {
 		return nil, err
 	}
-	results, err := p.doSearch(ctx, req)
+	results, err := p.doSearch(ctx, request, req)
 	if err != nil {
 		logger.Warnf(ctx, "[WebSearch][Bing] failed: %v", err)
 		return nil, err
@@ -92,26 +93,34 @@ func (p *BingProvider) Search(
 	return results, nil
 }
 
-func (p *BingProvider) doSearch(ctx context.Context, req *http.Request) ([]*types.WebSearchResult, error) {
+func (p *BingProvider) doSearch(ctx context.Context, request types.WebSearchRequest, req *http.Request) ([]*types.WebSearchResult, error) {
+	call, err := startMeteredSearch(ctx, p.Name(), request)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := p.client.Do(req)
 	if err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "transport_error")
 		return nil, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		preview := readErrorPreview(resp.Body)
+		_ = call.Finish(usage.StatusFailed, nil, nil, fmt.Sprintf("http_%d", resp.StatusCode))
 		logger.Warnf(ctx, "[WebSearch][Bing] API returned status %d: %s", resp.StatusCode, preview)
 		return nil, fmt.Errorf("bing API returned status %d: %s", resp.StatusCode, preview)
 	}
 
 	body, err := readCapped(resp.Body, 0)
 	if err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "read_response")
 		return nil, err
 	}
 
 	var respData bingSearchResponse
 	if err := json.Unmarshal(body, &respData); err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "decode_response")
 		return nil, fmt.Errorf("failed to unmarshal response: %w", err)
 	}
 	results := make([]*types.WebSearchResult, 0, len(respData.WebPages.Value))
@@ -124,6 +133,7 @@ func (p *BingProvider) doSearch(ctx context.Context, req *http.Request) ([]*type
 			PublishedAt: &item.DateLastCrawled,
 		})
 	}
+	_ = call.Finish(usage.StatusCompleted, nil, types.JSONMap{"results": len(results)}, "")
 	return results, nil
 }
 

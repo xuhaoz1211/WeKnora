@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/Tencent/WeKnora/internal/types"
 )
 
 // fillerReader streams size bytes without allocating them, so a test can hand an
@@ -102,7 +104,7 @@ func TestBingProviderRejectsOversizedSuccessBody(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	results, err := p.doSearch(context.Background(), req)
+	results, err := p.doSearch(context.Background(), types.WebSearchRequest{Query: "q"}, req)
 	if err == nil {
 		t.Fatalf("expected an oversized body to be refused, got %d results", len(results))
 	}
@@ -131,7 +133,7 @@ func TestBingProviderBoundsFailedResponseInError(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = p.doSearch(context.Background(), req)
+	_, err = p.doSearch(context.Background(), types.WebSearchRequest{Query: "q"}, req)
 	if err == nil {
 		t.Fatal("expected an error for a failing status")
 	}

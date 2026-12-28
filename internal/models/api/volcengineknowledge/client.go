@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/models/api"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/usage"
 	"github.com/volcengine/vikingdb-go-sdk/knowledge"
 	knowledgemodel "github.com/volcengine/vikingdb-go-sdk/knowledge/model"
 )
@@ -29,6 +31,7 @@ const (
 // declared on the vendor and enforced by protocolReranker.
 type volcengineClient struct {
 	modelName   string
+	modelID     string
 	instruction string
 	client      *knowledge.Client
 }
@@ -36,7 +39,9 @@ type volcengineClient struct {
 // Config contains resolved connection parameters for the SDK client.
 type Config struct {
 	AccessKey, SecretKey, BaseURL, Model, Region, Instruction string
-	Client                                                    *http.Client
+	// ModelID is WeKnora's model row ID, attached to usage events as identity.
+	ModelID string
+	Client  *http.Client
 }
 
 // New creates an authenticated rerank protocol client.
@@ -61,19 +66,23 @@ func New(config Config) (api.Reranker, error) {
 	if config.Client == nil {
 		config.Client = api.HTTPClient
 	}
+	// Do not mutate the shared HTTP client. The private clone meters every
+	// physical request, including the SDK retry configured below.
+	meteredHTTPClient := *config.Client
+	meteredHTTPClient.Transport = usage.NewSDKTransport(config.Client.Transport, modelName, "rerank")
 
 	client, err := knowledge.New(
 		knowledge.AuthIAM(accessKey, secretKey),
 		knowledge.WithEndpoint(baseURL),
 		knowledge.WithRegion(region),
 		knowledge.WithTimeout(30*time.Second),
-		knowledge.WithHTTPClient(config.Client),
+		knowledge.WithHTTPClient(&meteredHTTPClient),
 		knowledge.WithMaxRetries(1),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create Volcengine rerank client: %w", err)
 	}
-	return &volcengineClient{modelName: modelName, instruction: instruction, client: client}, nil
+	return &volcengineClient{modelName: modelName, modelID: config.ModelID, instruction: instruction, client: client}, nil
 }
 
 // Rerank scores one batch. Every document is paired with the same query and
@@ -81,6 +90,10 @@ func New(config Config) (api.Reranker, error) {
 func (r *volcengineClient) Rerank(
 	ctx context.Context, query string, documents []string,
 ) ([]api.RerankResult, error) {
+	// Meter at RoundTrip because WithMaxRetries(1) can issue a second physical
+	// request inside one Rerank call; each attempt must have its own event.
+	ctx = usage.WithModel(ctx, r.modelID, "rerank")
+	ctx = usage.WithHTTPFacts(ctx, types.JSONMap{"documents": len(documents), "queries": 1})
 	data := make([]knowledgemodel.RerankDataItem, len(documents))
 	for i := range documents {
 		data[i] = knowledgemodel.RerankDataItem{Query: query, Content: &documents[i]}

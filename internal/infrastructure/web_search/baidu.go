@@ -15,6 +15,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/Tencent/WeKnora/internal/usage"
 )
 
 const (
@@ -81,7 +82,7 @@ func (p *BaiduProvider) Search(
 	if err != nil {
 		return nil, err
 	}
-	results, err := p.doSearch(ctx, req, includeDate)
+	results, err := p.doSearch(ctx, request, req, includeDate)
 	if err != nil {
 		logger.Warnf(ctx, "[WebSearch][Baidu] failed: %v", err)
 		return nil, err
@@ -117,30 +118,39 @@ func (p *BaiduProvider) buildRequest(ctx context.Context, query string, maxResul
 	return req, nil
 }
 
-func (p *BaiduProvider) doSearch(ctx context.Context, req *http.Request, includeDate bool) ([]*types.WebSearchResult, error) {
+func (p *BaiduProvider) doSearch(ctx context.Context, request types.WebSearchRequest, req *http.Request, includeDate bool) ([]*types.WebSearchResult, error) {
+	call, err := startMeteredSearch(ctx, p.Name(), request)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := p.client.Do(req)
 	if err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "transport_error")
 		return nil, err
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20)) // 2MB limit
 	if err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "read_response")
 		return nil, err
 	}
 
 	if resp.StatusCode != http.StatusOK {
 		logger.Warnf(ctx, "[WebSearch][Baidu] API returned status %d: %s", resp.StatusCode, string(body))
+		_ = call.Finish(usage.StatusFailed, nil, nil, fmt.Sprintf("http_%d", resp.StatusCode))
 		return nil, fmt.Errorf("baidu API returned status %d: %s", resp.StatusCode, string(body))
 	}
 
 	var respData baiduSearchResponse
 	if err := json.Unmarshal(body, &respData); err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "decode_response")
 		return nil, fmt.Errorf("failed to unmarshal response: %w", err)
 	}
 
 	// Check for API-level error (returned with 200 status)
 	if respData.Code != 0 {
+		_ = call.Finish(usage.StatusFailed, nil, nil, fmt.Sprintf("api_code_%d", respData.Code))
 		return nil, fmt.Errorf("baidu API error (code %d): %s", respData.Code, respData.Message)
 	}
 
@@ -161,6 +171,7 @@ func (p *BaiduProvider) doSearch(ctx context.Context, req *http.Request, include
 
 		results = append(results, result)
 	}
+	_ = call.Finish(usage.StatusCompleted, nil, types.JSONMap{"results": len(results)}, "")
 	return results, nil
 }
 

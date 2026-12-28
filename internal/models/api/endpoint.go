@@ -14,6 +14,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/usage"
 	secutils "github.com/Tencent/WeKnora/internal/utils"
 )
 
@@ -108,6 +109,7 @@ func (e Endpoint) NewRequest(ctx context.Context, url string, body any, stream b
 	if err != nil {
 		return nil, nil, err
 	}
+	req = req.WithContext(usage.WithHTTPFacts(req.Context(), usage.RequestFacts(body)))
 	if stream {
 		req.Header.Set("Accept", "text/event-stream")
 	}
@@ -143,15 +145,45 @@ func (e Endpoint) newPost(ctx context.Context, url string, data []byte, contentT
 // Do sends the request and returns the response. Non-2xx responses are
 // turned into an error carrying the body so callers surface vendor messages.
 func (e Endpoint) Do(req *http.Request) (*http.Response, error) {
+	// The outbound correlation header is derived from the verified context
+	// attribution, never from inbound headers or static custom headers, and
+	// only a HomeClaw model gateway may receive it. Gateway calls are settled
+	// by HomeClaw's own vendor receipt, so this fork must not create a
+	// parallel usage event for them; every other destination keeps the normal
+	// metered event chain.
+	if usage.PrepareGatewayRequest(req) {
+		resp, err := e.httpClient().Do(req)
+		if err != nil {
+			return nil, &TransportError{Op: "send request", Err: err}
+		}
+		if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+			_ = resp.Body.Close()
+			return nil, &HTTPError{StatusCode: resp.StatusCode, Body: string(body), Header: resp.Header}
+		}
+		return resp, nil
+	}
+	call, err := usage.Start(req.Context(), usage.HTTPRequest(
+		req.Context(), e.ModelID, e.Model, req.URL.String(), req.Header.Get("Content-Type"),
+	))
+	if err != nil {
+		// No provider request was made. Marking this as a transport-class
+		// failure lets the existing retry budget retry only the durable
+		// registration, never an already-sent paid request.
+		return nil, &TransportError{Op: "register model usage", Err: err}
+	}
 	resp, err := e.httpClient().Do(req)
 	if err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "transport_error")
 		return nil, &TransportError{Op: "send request", Err: err}
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		_ = resp.Body.Close()
+		_ = call.FinishResponse(usage.StatusFailed, body, fmt.Sprintf("http_%d", resp.StatusCode))
 		return nil, &HTTPError{StatusCode: resp.StatusCode, Body: string(body), Header: resp.Header}
 	}
+	resp.Body = usage.TrackResponseBody(resp.Body, call)
 	return resp, nil
 }
 

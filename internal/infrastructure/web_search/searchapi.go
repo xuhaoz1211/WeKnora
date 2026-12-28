@@ -13,6 +13,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/Tencent/WeKnora/internal/usage"
 )
 
 const searchAPISearchURL = "https://www.searchapi.io/api/v1/search"
@@ -85,20 +86,28 @@ func (p *SearchAPIProvider) Search(
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "WeKnora/1.0")
 	req.Header.Set("Authorization", "Bearer "+p.apiKey)
+	call, err := startMeteredSearch(ctx, p.Name(), request)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := p.client.Do(req)
 	if err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "transport_error")
 		return nil, fmt.Errorf("searchapi search request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_ = call.Finish(usage.StatusFailed, nil, nil, fmt.Sprintf("http_%d", resp.StatusCode))
 		return nil, fmt.Errorf("searchapi search returned HTTP %d", resp.StatusCode)
 	}
 	const maxResponse = 4 << 20
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 	if err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "read_response")
 		return nil, fmt.Errorf("read SearchApi response: %w", err)
 	}
 	if len(body) > maxResponse {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "response_too_large")
 		return nil, fmt.Errorf("searchapi response exceeds %d bytes", maxResponse)
 	}
 	var response struct {
@@ -110,6 +119,7 @@ func (p *SearchAPIProvider) Search(
 		} `json:"organic_results"`
 	}
 	if err := json.Unmarshal(body, &response); err != nil {
+		_ = call.Finish(usage.StatusFailed, nil, nil, "decode_response")
 		return nil, fmt.Errorf("decode SearchApi response: %w", err)
 	}
 	// num is an upper bound on the Google page size, not an exact count, so trim here.
@@ -127,5 +137,6 @@ func (p *SearchAPIProvider) Search(
 			break
 		}
 	}
+	_ = call.Finish(usage.StatusCompleted, nil, types.JSONMap{"results": len(results)}, "")
 	return results, nil
 }

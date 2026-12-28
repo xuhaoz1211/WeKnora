@@ -50,6 +50,10 @@ var contextCloneAcrossDetach = map[ContextKey]bool{
 	// Display identity for which API key initiated work. Not a grant; dropping
 	// it would only lose activity attribution on detached goroutines.
 	AuditAPIKeyContextKey: true,
+	// Verified HomeClaw billing identity, not an authorization grant. QA and
+	// document ingestion detach before their real model calls; dropping this
+	// would silently turn member usage into tenant-common native usage.
+	UsageAttributionContextKey: true,
 
 	// Session scope. SessionTenantID re-scopes session/message lookups, while
 	// SandboxTenantID keys the session→sandbox binding to the session owner
